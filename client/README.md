@@ -156,4 +156,4 @@ For the full 15-minute scenario, set the mock's delay to 900 seconds and run a p
 
 ## Author
 
-Alok Gupta - [github.com/alokgupta2306](https://github.com/alokgupta2306)
+Alok Gupta - [github.com/alokgupta2306](https://github.com/alokgupta2306/BSE-trades)
