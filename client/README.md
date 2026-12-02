@@ -1,104 +1,159 @@
-BSE Trades Dashboard
+# BSE Trades Dashboard
 
-A mock BSE exchange API and a live trades dashboard. The BSE pull can take up to 15 minutes, but the network kills any HTTP connection held open for more than 30 seconds. This project handles that by running the pull in the background, storing trades in MongoDB, and pushing updates to the open dashboard.
+A mock BSE exchange API and a live trades dashboard.
+
+A full BSE pull can take up to 15 minutes, but the network kills any HTTP connection held open for more than 30 seconds. This project solves that by never holding one connection for the whole job: the pull runs in the background, trades are stored in MongoDB, and the open dashboard is updated by the server with Server-Sent Events (SSE). No page refresh, no polling loop, no cron job or scheduler.
 
 Built for the Arham Fintech Technical Assessment (Software Engineer).
 
-Lines marked [CHECK] must be matched against your real code before you submit. Delete this note and the markers when done.
+## Architecture in short
 
-How it works (short version)
-The backend pulls trades from the mock BSE API page by page in the background, so no single request stays open for long.
-Every trade is saved in MongoDB (unique tradeId, so a repeated pull creates no duplicates).
-When the dashboard opens, it makes one normal request and shows the stored trades and the current pull status instantly, even in the middle of a pull.
-The backend then announces new trades over SSE (Server-Sent Events). No page refresh, no polling, no scheduler.
-If the live connection drops, the dashboard reconnects and reloads the full list with a normal request.
+```
+React dashboard  <--SSE (live updates)--  Backend server  --saves-->  MongoDB
+       |                                       |   ^
+       +--normal request (trades + status)---->+   |
+                                                   |
+                Mock BSE API  --webhook (after delay)-+
+                Backend --"start pull" request--> Mock BSE API
+```
 
-Full design and diagram: see docs/.
+1. **Start:** clicking **Pull now** sends a normal request to the backend. The backend records a pull job, asks the mock BSE API to start, and replies immediately. No connection waits for the pull.
+2. **Wait:** the mock BSE API accepts the request and waits for the configured delay (60 seconds by default, 15 minutes for the full scenario).
+3. **Deliver:** after the delay, the mock sends the trades to the backend's webhook. It retries if the delivery fails.
+4. **Store:** the backend saves the trades in MongoDB (unique `tradeId`, so a repeated pull creates no duplicates) and marks the job as completed.
+5. **Announce:** the backend tells every open dashboard over SSE. The page updates with no refresh and no polling.
+6. **Open or reconnect:** when the dashboard opens (or reconnects after a dropped line), it makes one normal request and gets the stored trades plus the current pull status from MongoDB. It never waits for a pull, so it opens instantly, even in the middle of one.
 
-Project structure
+The SSE line is closed and reopened every 25 seconds and a heartbeat is sent every 10 seconds, so the live line never reaches the 30-second limit.
+
+The architecture note and diagram are in [`docs/`](./docs).
+
+## Project structure
+
+```
 bse-trades-dashboard/
-  mock-bse/     Mock BSE API (GET /getTrades, seeded trades, configurable delay)
-  server/       Backend: runs the pull, saves to MongoDB, serves trades, sends SSE
-  client/       React dashboard   [CHECK: folder name]
-  docs/         Architecture note and diagrams
+  mock-bse/   Mock BSE API (seeded trades, configurable delay, webhook delivery)
+  server/     Backend: starts pulls, receives the webhook, saves to MongoDB, sends SSE
+  client/     React dashboard (Vite)
+  docs/       Architecture note and diagrams
   README.md
-Prerequisites
-Node.js (LTS) and npm [CHECK: write your Node version, e.g. v20 or v22]
-MongoDB: local Community Server, or a free Atlas cluster
-Git
-Setup and run
+```
 
-Open three terminals (one per app) and start MongoDB first.
+## Prerequisites
 
-1. MongoDB
+- Node.js LTS and npm (<<write your version, run `node -v`>>)
+- MongoDB running locally on the default port 27017 (or a MongoDB Atlas connection string)
+- Git
 
-Make sure MongoDB is running locally (default mongodb://localhost:27017), or have your Atlas connection string ready.
+## Setup and run
 
-2. Mock BSE API (port 4000)
+Open **three terminals**, one per app. Start MongoDB first.
+
+### 1. Mock BSE API (port 4000)
+
+```
 cd mock-bse
 npm install
-copy .env.example .env     (macOS/Linux: cp .env.example .env)
+copy .env.example .env
 npm start
+```
 
-You should see: Mock BSE running on http://localhost:4000.
+macOS / Linux: use `cp .env.example .env` instead of `copy`.
 
-3. Backend (port 5000)
+Expected output: `Listening on port 4000 (defaultDelay=60s)`.
+
+### 2. Backend (port 5000)
+
+```
 cd server
 npm install
-copy .env.example .env     (macOS/Linux: cp .env.example .env)
+copy .env.example .env
 npm run dev
+```
 
-You should see: MongoDB connected and Server running on http://localhost:5000.
+Expected output: `Connected to MongoDB` and `Listening on port 5000`.
 
-4. Dashboard
+### 3. Dashboard (port 5173)
+
+```
 cd client
 npm install
 npm run dev
+```
 
-Open the link printed in the terminal in your browser. [CHECK: write the exact link, e.g. http://localhost:5173]
+Open **http://localhost:5173** in your browser.
 
-Settings
+## Settings
 
-Copy each .env.example to .env. [CHECK: replace the names below with the exact names in your .env.example files]
+Each app has a `.env.example`. Copy it to `.env` and adjust if needed.
 
-App	Setting	Meaning
-mock-bse	PORT	Port of the mock API (4000)
-mock-bse	delay setting	Time for a full pull. Use a short value (about 10 seconds) for testing and 900 seconds (15 minutes) for the real demo
-server	PORT	Port of the backend (5000)
-server	MONGO_URI	MongoDB connection string
-server	mock API URL	Address of the mock, e.g. http://localhost:4000
-client	API base URL	Address of the backend, e.g. http://localhost:5000
-How to test it
-Start all parts and open the dashboard. It should open instantly.
-Click Pull now. The status changes to pulling and the button is disabled.
-Watch trades appear in the table with no refresh.
-Refresh the page or open a second tab in the middle of the pull. Both should show the trades so far and the same status.
-Click Pull now again when a pull has finished. No duplicate trades should be added.
-Stop and restart the backend while the page is open. The dashboard should show reconnecting, then recover with the full list.
+**server/.env**
 
-For the real scenario, set the delay to 900 seconds and run once.
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| PORT | 5000 | Backend port |
+| MONGODB_URI | mongodb://localhost:27017/bse_trades | MongoDB connection string |
+| BSE_BASE_URL | http://localhost:4000 | Address of the mock BSE API |
+| PUBLIC_WEBHOOK_URL | http://localhost:5000/webhooks/bse/trades | Address the mock calls to deliver trades |
+| WEBHOOK_SECRET | bse_demo_secret_123 | Shared secret that must match on the mock and the backend (change it outside demos) |
+| SSE_CYCLE_SECONDS | 25 | The live SSE line is reopened before the 30-second network limit |
+| HEARTBEAT_SECONDS | 10 | Interval of the keep-alive message on the SSE line |
+| AUTO_PULL_ON_START | false | If true, one pull starts when the backend boots (not a recurring schedule) |
+| CLIENT_URL | http://localhost:5173 | Allowed dashboard origin |
 
-API routes
+**mock-bse/.env**
 
-[CHECK: confirm every route and message name from your code]
+| Setting | Meaning |
+| --- | --- |
+| PORT | Port of the mock (4000) |
+| delay setting | Time before the trades are delivered: about 60 seconds for testing, 900 seconds for the full 15-minute scenario (<<write the exact variable name from mock-bse/.env.example>>) |
+| WEBHOOK_SECRET | Must be the same as in server/.env |
 
-Method	Path	Purpose
-GET	/getTrades (mock, port 4000)	Returns seeded trades for one page. [CHECK: how the page is passed]
-GET	trades route (backend)	Returns stored trades and current status. Reads only from MongoDB, never waits for a pull.
-POST	pull route (backend)	Starts a pull and returns immediately. Refused while a pull is running.
-GET	events route (backend)	SSE stream: pull started, new trades, pull finished, pull failed.
-Design decisions
+## How to use and test it
 
-[Write these three in your own words, one or two sentences each. They are what you will be asked about.]
+1. Start MongoDB, the mock, the backend and the dashboard.
+2. Open http://localhost:5173. The dashboard opens instantly with the trades already stored.
+3. Click **Pull now**. The button changes to "Pull running..." and shows the job and the expected finish time.
+4. Wait for the delay. When the pull finishes, the banner changes to "Last pull completed", the button returns to normal and the new trades appear on the open page without a refresh.
+5. Open the dashboard in a second tab during a pull. It shows the same trades and the same status.
+6. Click Pull now again after it finishes. Trades with an existing `tradeId` are not duplicated. Each new pull from the mock adds 200 new trades to simulate new trades arriving.
+7. Stop and restart the backend while the page is open. The dashboard shows it is reconnecting and recovers with the full list.
 
-Why a background pull: ...
-Why SSE and not WebSocket: ...
-Why reload with a normal request after a reconnect: ...
-Known limitations
+For the full 15-minute scenario, set the mock's delay to 900 seconds and run a pull. The dashboard can be opened, refreshed or reconnected at any time during it.
 
-[Write 2 or 3 honest points, for example: the pull status is kept in server memory, so a restart mid-pull loses it; only one backend instance is supported; the table shows trades in chunks.]
+## API
 
-...
-Author
+| Method | Path | Purpose |
+| --- | --- | --- |
+| GET | `/getTrades` (mock, port 4000) | The mock BSE trades endpoint (<<confirm how it is called>>) |
+| POST | (mock) | Accepts a pull request with a callback URL and delivers the trades to it after the delay |
+| POST | `/webhooks/bse/trades` (backend) | Receives the trades from the mock; checks the shared secret |
+| GET | <<read route, e.g. /api/trades>> (backend) | Returns stored trades and the current pull status from MongoDB |
+| POST | <<pull route, e.g. /api/pull>> (backend) | Starts a pull and returns immediately; refused while one is running |
+| GET | <<events route, e.g. /api/events>> (backend) | SSE stream with live updates |
 
-Alok Gupta - GitHub: github.com/alokgupta2306
+## Data model
+
+- **trades:** `tradeId` (unique), `client`, `symbol`, `quantity`, `price`, `tradeTimestamp`, plus `pullId`, `batchSeq` and `receivedAt`.
+- **pulls:** `jobId`, `status`, `requestedAt`, `expectedAt`, `completedAt`, `tradesReceived`, `newTradesInserted`, `batchSeq`, `error`.
+
+## Design decisions
+
+- **Background pull with a webhook:** a request to start a pull returns at once and the mock calls back when the data is ready, so no connection is held open for the 15 minutes.
+- **SSE and not WebSocket:** the browser only needs to listen. The server announces and the browser never has to talk back over the live line. A button click is a normal request. SSE is simpler and reconnects by itself.
+- **Reload after a reconnect:** SSE only reports what happens from now on, so after a dropped line the dashboard reads the stored trades again with a normal request. Nothing is missed.
+- **Status lives on the server:** a new browser knows nothing, so the pull status is kept by the backend and returned together with the trades. Every browser shows the same status, and a second pull is refused while one is running.
+- **MongoDB as the single source of truth:** the dashboard reads only from the database, so it opens instantly and never waits for a pull.
+
+## Known limitations
+
+- A pull that never completes (for example, the mock or the backend restarts in the middle of a pull) stays marked as "running" in the `pulls` collection and keeps the Pull now button disabled until the record is cleared. A time-out that marks such a job as failed is the next improvement.
+- A pending delivery is held in the mock's memory, so restarting the mock during a pull loses it.
+- <<If you have not fixed it: the "new trades added" counter in the banner shows 0 even when new trades were saved; the stored data and the total are correct.>>
+- Trades are saved one by one. A bulk write would be faster for large volumes.
+- Only one backend instance is supported, because the list of connected browsers is kept in memory.
+- No login or user roles (out of scope).
+
+## Author
+
+Alok Gupta - [github.com/alokgupta2306](https://github.com/alokgupta2306)
